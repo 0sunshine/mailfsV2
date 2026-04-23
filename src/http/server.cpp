@@ -75,54 +75,53 @@ void run_http_server(const HttpServerOptions& opts) {
         std::string folder     = req.get_param_value("folder");
         std::string local_path = req.get_param_value("path");
 
-        RangeRequest range;
-        if (req.has_header("Range")) {
-            range = parse_range_header(req.get_header_value("Range"));
-        }
-
         try {
-            BlockStore store(db);
-            auto blocks = store.get_blocks(folder, local_path);
-            if (blocks.empty()) {
-                res.status = 404;
-                res.set_content("File not found", "text/plain");
-                return;
+            // Get file metadata
+            uint64_t file_size = 0;
+            {
+                BlockStore chk(db);
+                auto blks = chk.get_blocks(folder, local_path);
+                if (blks.empty()) {
+                    res.status = 404;
+                    res.set_content("File not found", "text/plain");
+                    return;
+                }
+                file_size = blks[0].file_size;
             }
 
-            uint64_t content_length = 0, total_size = 0;
+            res.set_header("Accept-Ranges", "bytes");
 
-            res.set_chunked_content_provider(
+            // httplib handles Range header validation and 206/Content-Range automatically
+            // when we declare the full file_size. The provider receives the actual byte
+            // offset requested via the `offset` parameter.
+            res.set_content_provider(
+                static_cast<size_t>(file_size),
                 "application/octet-stream",
-                [&, folder, local_path, range](size_t /*offset*/,
+                [db, folder, local_path, &opts](size_t offset, size_t length,
                                                 httplib::DataSink& sink) -> bool {
                     try {
+                        BlockStore store(db);
+                        // Build range from the offset httplib is requesting
+                        RangeRequest range;
+                        range.has_range    = true;
+                        range.range_start  = static_cast<uint64_t>(offset);
+                        range.range_end    = static_cast<uint64_t>(offset + length - 1);
+                        uint64_t cl = 0, ts = 0;
                         stream_download(
                             opts.account, store, folder, local_path,
                             range, opts.retry,
                             [&](const char* data, size_t len) -> bool {
                                 return sink.write(data, len);
                             },
-                            content_length, total_size
+                            cl, ts
                         );
-                        sink.done();
                         return true;
                     } catch (const std::exception& e) {
+                        std::cerr << "[HTTP download error] " << e.what() << "\n";
                         return false;
                     }
                 }
             );
-
-            if (range.has_range) {
-                res.status = 206;
-                uint64_t end = (range.range_end > 0)
-                    ? range.range_end
-                    : blocks[0].file_size - 1;
-                std::ostringstream cr;
-                cr << "bytes " << range.range_start << "-" << end
-                   << "/" << blocks[0].file_size;
-                res.set_header("Content-Range", cr.str());
-            }
-            res.set_header("Accept-Ranges", "bytes");
         } catch (const std::exception& e) {
             res.status = 500;
             res.set_content(e.what(), "text/plain");

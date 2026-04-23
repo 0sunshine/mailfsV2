@@ -58,7 +58,7 @@ int stream_download(const AccountConfig& account,
         // Find the block record for this index
         const BlockRecord* rec = nullptr;
         for (const auto& b : blocks) {
-            if (b.block_index == bi) { rec = &b; break; }
+            if (b.block_index == bi + 1) { rec = &b; break; }
         }
         if (!rec) throw std::runtime_error("Missing block " + std::to_string(bi));
 
