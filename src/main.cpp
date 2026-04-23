@@ -34,7 +34,7 @@ static void print_usage(const char* prog) {
               << "\nCommands:\n"
               << "  account add   --name <n> --host <h> --port <p> --user <u>\n"
               << "  sync          --account <n> --folder <f>\n"
-              << "  upload        --account <n> --folder <f> <file>\n"
+              << "  upload        --account <n> --folder <f> [--chunk-size <bytes>] <file>\n"
               << "  download      --account <n> --folder <f> --remote-path <p> --output <o>\n"
               << "  list          --account <n> --folder <f> [--json]\n"
               << "  delete        --account <n> --folder <f> --remote-path <p>\n"
@@ -142,18 +142,20 @@ int cmd_sync(int argc, char** argv) {
 
 int cmd_upload(int argc, char** argv) {
     AppConfig cfg = load_config();
-    std::string acct_name = get_arg(argc, argv, "--account");
-    std::string folder    = get_arg(argc, argv, "--folder");
+    std::string acct_name  = get_arg(argc, argv, "--account");
+    std::string folder     = get_arg(argc, argv, "--folder");
+    std::string chunk_s    = get_arg(argc, argv, "--chunk-size");
     // Last non-flag argument is the file path
     std::string file_path;
     for (int i = 1; i < argc; ++i) {
         if (argv[i][0] != '-' && (i == 0 || std::strcmp(argv[i-1], "--folder") != 0
-                                  && std::strcmp(argv[i-1], "--account") != 0)) {
+                                  && std::strcmp(argv[i-1], "--account") != 0
+                                  && std::strcmp(argv[i-1], "--chunk-size") != 0)) {
             file_path = argv[i];
         }
     }
     if (folder.empty() || file_path.empty()) {
-        std::cerr << "Usage: mailfs upload --folder <f> [--account <n>] <file>\n";
+        std::cerr << "Usage: mailfs upload --folder <f> [--account <n>] [--chunk-size <bytes>] <file>\n";
         return 1;
     }
 
@@ -163,6 +165,7 @@ int cmd_upload(int argc, char** argv) {
         opts.file_path   = file_path;
         opts.mail_folder = folder;
         opts.owner       = ac.user;
+        if (!chunk_s.empty()) opts.chunk_size = static_cast<uint32_t>(std::stoul(chunk_s));
 
         upload_file(ac, opts, cfg.retry, cfg.db_path,
             [](const UploadProgress& p) {
