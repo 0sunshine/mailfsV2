@@ -166,7 +166,7 @@ int cmd_upload(int argc, char** argv) {
 
         upload_file(ac, opts, cfg.retry, cfg.db_path,
             [](const UploadProgress& p) {
-                std::cout << "\r  Block " << (p.block_index + 1)
+                std::cout << "\r  Block " << p.block_index
                           << "/" << p.total_blocks << std::flush;
             });
         std::cout << "\nUpload complete.\n";
@@ -194,7 +194,7 @@ int cmd_download(int argc, char** argv) {
         DownloadOptions opts{folder, remote_path, output};
         download_file(ac, opts, cfg.retry, cfg.db_path,
             [](const DownloadProgress& p) {
-                std::cout << "\r  Block " << (p.block_index + 1)
+                std::cout << "\r  Block " << p.block_index
                           << "/" << p.total_blocks << std::flush;
             });
         std::cout << "\nDownload complete: " << output << "\n";

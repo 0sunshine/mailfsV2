@@ -8,6 +8,16 @@
 #include "../sync/syncer.h"
 #include <stdexcept>
 #include <filesystem>
+#ifdef _WIN32
+#include <windows.h>
+static std::wstring utf8_to_wide_d(const std::string& s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    std::wstring w(n - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
+    return w;
+}
+#endif
 
 namespace fs = std::filesystem;
 
@@ -59,7 +69,11 @@ void download_file(const AccountConfig& account,
     }
 
     // Ensure output directory exists
+#ifdef _WIN32
+    fs::create_directories(fs::path(utf8_to_wide_d(opts.output_path)).parent_path());
+#else
     fs::create_directories(fs::path(opts.output_path).parent_path());
+#endif
 
     merge_blocks(block_data, opts.output_path, file_md5);
 }

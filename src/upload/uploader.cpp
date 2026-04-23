@@ -57,7 +57,11 @@ void upload_file(const AccountConfig& account,
 
     std::string create_time = now_iso8601();
     std::string local_path  = opts.file_path;
+#ifdef _WIN32
+    std::string filename    = fs::u8path(local_path).filename().u8string();
+#else
     std::string filename    = fs::path(local_path).filename().string();
+#endif
 
     // First pass: compute file hash and determine total blocks
     FileHashInfo fhi = split_file(
