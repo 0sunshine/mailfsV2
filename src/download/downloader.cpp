@@ -39,10 +39,12 @@ void download_file(const AccountConfig& account,
     ImapConn conn = make_conn(account);
     std::string file_md5 = blocks[0].file_md5;
 
+    // blocks are already sorted by block_index ASC from get_blocks()
     std::vector<std::vector<uint8_t>> block_data(total);
 
-    for (const auto& rec : blocks) {
-        if (progress_cb) progress_cb({rec.block_index, total});
+    for (size_t seq = 0; seq < blocks.size(); ++seq) {
+        const auto& rec = blocks[seq];
+        if (progress_cb) progress_cb({static_cast<uint32_t>(seq + 1), total});
 
         auto raw = imap_fetch_message(conn, opts.mail_folder, rec.mail_uid, retry);
         std::string raw_str(raw.begin(), raw.end());
@@ -53,7 +55,7 @@ void download_file(const AccountConfig& account,
                 "Empty attachment in UID " + std::to_string(rec.mail_uid));
         }
 
-        block_data[rec.block_index] = std::move(data);
+        block_data[seq] = std::move(data);
     }
 
     // Ensure output directory exists

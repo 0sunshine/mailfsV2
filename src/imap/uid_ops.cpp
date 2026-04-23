@@ -1,4 +1,5 @@
 #include "uid_ops.h"
+#include "imap_url.h"
 #include "retry.h"
 #include <sstream>
 #include <algorithm>
@@ -15,14 +16,7 @@ static size_t discard_write(void*, size_t size, size_t nmemb, void*) {
 }
 
 static std::string folder_url(const ImapConn& conn, const std::string& folder) {
-    // URL-encode the folder name (basic: replace spaces with %20)
-    std::string enc;
-    for (unsigned char c : folder) {
-        if (c == ' ')       enc += "%20";
-        else if (c == '/')  enc += '/';
-        else                enc += static_cast<char>(c);
-    }
-    return conn.base_url + enc;
+    return conn.base_url + imap_folder_to_url_path(folder);
 }
 
 std::vector<uint32_t> imap_list_uids(const ImapConn& conn,

@@ -52,7 +52,7 @@ FileHashInfo split_file(const std::string& path,
             : static_cast<uint32_t>(file_size - offset);
 
         BlockInfo block;
-        block.block_index  = i;
+        block.block_index  = i + 1;
         block.total_blocks = total_blocks;
         block.block_size   = this_size;
         block.data.resize(this_size);

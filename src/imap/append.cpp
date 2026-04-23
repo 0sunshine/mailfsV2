@@ -1,5 +1,6 @@
 #include "append.h"
 #include "uid_ops.h"
+#include "imap_url.h"
 #include "retry.h"
 #include <sstream>
 #include <cstring>
@@ -28,13 +29,7 @@ static size_t collect_response(char* ptr, size_t size, size_t nmemb, void* ud) {
 }
 
 static std::string folder_url(const ImapConn& conn, const std::string& folder) {
-    std::string enc;
-    for (unsigned char c : folder) {
-        if (c == ' ')      enc += "%20";
-        else if (c == '/') enc += '/';
-        else               enc += static_cast<char>(c);
-    }
-    return conn.base_url + enc;
+    return conn.base_url + imap_folder_to_url_path(folder);
 }
 
 uint32_t imap_append_message(const ImapConn& conn,

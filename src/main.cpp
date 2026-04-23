@@ -6,6 +6,7 @@
 #include <algorithm>
 #ifdef _WIN32
 #  include <windows.h>
+#  include <shellapi.h>
 #else
 #  include <termios.h>
 #  include <unistd.h>
@@ -346,7 +347,38 @@ int cmd_serve(int argc, char** argv) {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+#ifdef _WIN32
+// On Windows, argv is in the ANSI code page. Re-read from the Unicode command
+// line and convert to UTF-8 so folder names with non-ASCII chars work correctly.
+static std::vector<std::string> g_utf8_args;
+static std::vector<char*>       g_utf8_argv;
+
+static void init_utf8_argv(int& argc, char**& argv) {
+    int wargc = 0;
+    wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (!wargv) return;
+    g_utf8_args.resize(wargc);
+    g_utf8_argv.resize(wargc + 1, nullptr);
+    for (int i = 0; i < wargc; ++i) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
+        if (n <= 0) { g_utf8_args[i] = ""; }
+        else {
+            g_utf8_args[i].resize(static_cast<size_t>(n)); // n includes null terminator
+            WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, &g_utf8_args[i][0], n, nullptr, nullptr);
+            g_utf8_args[i].resize(static_cast<size_t>(n - 1)); // strip null
+        }
+        g_utf8_argv[i] = &g_utf8_args[i][0];
+    }
+    LocalFree(wargv);
+    argc = wargc;
+    argv = g_utf8_argv.data();
+}
+#endif
+
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    init_utf8_argv(argc, argv);
+#endif
     if (argc < 2) { print_usage(argv[0]); return 1; }
 
     const char* cmd = argv[1];

@@ -1,4 +1,5 @@
 #include "fetch.h"
+#include "imap_url.h"
 #include "retry.h"
 #include <sstream>
 #include <curl/curl.h>
@@ -17,23 +18,11 @@ static size_t write_string(char* ptr, size_t size, size_t nmemb, void* ud) {
 }
 
 static std::string folder_url(const ImapConn& conn, const std::string& folder) {
-    std::string enc;
-    for (unsigned char c : folder) {
-        if (c == ' ')      enc += "%20";
-        else if (c == '/') enc += '/';
-        else               enc += static_cast<char>(c);
-    }
-    return conn.base_url + enc + ";UID=" + std::to_string(0);
+    return conn.base_url + imap_folder_to_url_path(folder) + ";UID=" + std::to_string(0);
 }
 
 static std::string uid_url(const ImapConn& conn, const std::string& folder, uint32_t uid) {
-    std::string enc;
-    for (unsigned char c : folder) {
-        if (c == ' ')      enc += "%20";
-        else if (c == '/') enc += '/';
-        else               enc += static_cast<char>(c);
-    }
-    return conn.base_url + enc + "/;UID=" + std::to_string(uid);
+    return conn.base_url + imap_folder_to_url_path(folder) + "/;UID=" + std::to_string(uid);
 }
 
 std::vector<uint8_t> imap_fetch_message(const ImapConn& conn,
