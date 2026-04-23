@@ -134,7 +134,36 @@
 
 ## Decision 9: Block Index — Subject Field Block Numbering
 
-**Decision**: 0-based block index (unchanged from prior research)
+**Decision**: **1-based** block index
 
 `subject` field format: `{url-encoded-filename}/{contentType}/{blockIndex}-{totalBlocks}`  
-Example (last block of 856-block file): `4-LangChain%E6%A1%86%E6%9E%B6-2.mp4/plain/855-856`
+Example (last block of 856-block file): `filename.mp4/plain/856-856`  
+Example (first block): `filename.mp4/plain/1-856`
+
+**Rationale**: Actual IMAP messages observed in production use 1-based numbering (e.g. `714-856` for the 714th block in a 856-block file). The DB `block_index` column is also 1-based; the HTTP Range `startBlock` computation uses `(offset / block_size) + 1` to convert byte offset to block index.
+
+---
+
+## Decision 10: Encrypted Folder Metadata Obfuscation
+
+**Decision**: XOR obfuscation with a fixed 12-byte key, activated by folder naming convention
+
+**Mechanism**:
+- Trigger: if the last path segment of the IMAP folder starts with `.` (e.g. `其他文件夹/.private`)
+- Key: `{0xa3,0x5f,0xe1,0x7c,0x92,0x4b,0xd8,0x06,0xf7,0x31,0x6e,0xb4}` (12 bytes, cycling XOR)
+- `xor_encrypt(text)`: XOR each byte, output lowercase hex string
+- `xor_decrypt(hex)`: parse hex, XOR each byte, validate UTF-8; returns original hex string on invalid UTF-8 (graceful degradation for emails encrypted with a different key)
+- Fields obfuscated: `filename`, `local_path` (in email body, Subject header, attachment name, and DB)
+- `content_type` field: `"encrypted"` (vs `"plain"` for normal folders)
+- Block bytes are **not** encrypted; only metadata is obfuscated
+
+**Rationale**:
+- Prevents file names from appearing in plaintext in email subjects on the mail server
+- Simple, zero-dependency (no OpenSSL required for the obfuscation itself)
+- Opt-in via folder naming convention — no configuration changes needed
+- Graceful degradation: emails encrypted with a different key decode to hex output rather than crashing
+
+**Alternatives rejected**:
+- AES-256-GCM on metadata: would require key management infrastructure
+- Encrypting block bytes: unacceptable performance overhead and complexity
+- Separate config flag: naming convention is simpler and self-documenting

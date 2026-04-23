@@ -72,13 +72,14 @@ mailfs upload --folder <mailfolder> <localpath>
 | Flag | Description |
 |------|-------------|
 | `--folder` | Target IMAPS mailbox path |
-| `--block-size` | Block size in bytes (default: 2097152 = 2MB, max: 39845888 ≈ 38MB) |
+| `--chunk-size` | Block size in bytes (default: 2097152 = 2MB, max: 39845888 ≈ 38MB) |
 | `--overwrite` | Overwrite existing file without prompting |
 
 **Behaviour**:
-- Checks local index for existing blocks (same `localpath` + `fileMD5`); skips already-uploaded blocks (resume support)
+- Checks local index for existing blocks (same `localpath` + `blockMD5`); skips already-uploaded blocks (resume support)
 - If file exists with different `fileMD5`, prompts `Overwrite existing file? [y/N]` unless `--overwrite`
 - After each block APPEND, updates local index immediately (no need to re-sync uploaded blocks)
+- **Encrypted folders**: if `--folder` last segment starts with `.`, `filename` and `localpath` are XOR-obfuscated before storing in email body, subject, attachment name, and local DB; `content_type` is set to `"encrypted"`
 
 **Output (success)**:
 ```
@@ -118,6 +119,7 @@ mailfs download --folder <mailfolder> --remote-path <localpath> --output <destpa
 - Verifies all `totalBlocks` are present in index; aborts with error if any missing
 - Downloads blocks in order, verifies `blockMD5` per block, verifies `fileMD5` at end
 - Writes to a `.tmp` file during download; renames to `--output` on success; deletes `.tmp` on failure
+- **Encrypted folders**: if `--folder` last segment starts with `.`, `--remote-path` is XOR-obfuscated before querying the DB (the DB stores obfuscated paths); the downloaded file is written as-is (block bytes are not encrypted)
 
 **Output**:
 ```
@@ -144,6 +146,8 @@ mailfs list --folder <mailfolder> [--json]
 | `--folder` | IMAPS mailbox path |
 | `--json` | Output JSON (default: human-readable table) |
 | `--incomplete` | Include incomplete files (missing blocks) |
+
+**Encrypted folders**: if `--folder` last segment starts with `.`, `local_path` and `filename` values are automatically XOR-decoded before display (the raw DB values are obfuscated hex strings).
 
 **Human-readable output**:
 ```
@@ -227,12 +231,14 @@ mailfs dedup clean --folder <mailfolder> [--dry-run]
 
 **Retention rule**: keep block with earliest `create_time`; on tie, keep lowest `mail_uid` numerically.
 
+**Redirect semantics**: redundant DB rows are **redirected** (mail_uid updated to kept_uid), not deleted. This preserves all path references so different `local_path` values pointing to the same physical block continue to work after cleanup.
+
 **Output**:
 ```
 Removing 2 redundant emails from 其他文件夹/教学视频 ...
-  Deleted UID 10891 (duplicate of block 42)
-  Deleted UID 10892 (duplicate of block 43)
-Done. 2 emails deleted, 2 index rows removed.
+  Redirected and deleted UID 10891 (duplicate of block 42, redirected to UID 10023)
+  Redirected and deleted UID 10892 (duplicate of block 43, redirected to UID 10024)
+Done. 2 emails deleted, 2 redundant blocks redirected.
 ```
 
 ---
@@ -242,14 +248,16 @@ Done. 2 emails deleted, 2 index rows removed.
 Start the HTTP file server.
 
 ```
-mailfs serve [--addr <host:port>] [--user <username>] [--pass <password>]
+mailfs serve [--addr <host>] [--port <port>] [--user <username>] [--pass <password>] [--account <name>]
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--addr` | `0.0.0.0:8080` | Listen address |
+| `--addr` | `0.0.0.0` | Listen address |
+| `--port` | `8080` | Listen port |
 | `--user` | (none) | HTTP Basic Auth username (optional) |
 | `--pass` | (none) | HTTP Basic Auth password (optional) |
+| `--account` | first account | IMAP account to use for downloads |
 
 **Output**:
 ```

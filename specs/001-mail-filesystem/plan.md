@@ -104,8 +104,11 @@ src/
 ├── download/
 │   └── downloader.h / downloader.cpp  # 下载编排：查索引→UID FETCH→合并→校验
 │
+├── crypto/
+│   └── crypto.h                  # XOR 混淆/解混淆（header-only）：xor_encrypt, xor_decrypt, is_encrypted_folder
+│
 ├── dedup/
-│   └── dedup.h / dedup.cpp       # 重复块检测（GROUP BY 查询）和删除
+│   └── dedup.h / dedup.cpp       # 重复块检测（GROUP BY 查询）和删除（保留记录，重定向 UID）
 │
 └── http/
     ├── server.h       / server.cpp         # HTTP 服务启停，Basic Auth 中间件
