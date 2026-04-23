@@ -55,6 +55,9 @@ public:
     // Delete a specific block by mail_uid
     void delete_by_uid(const std::string& folder, uint32_t mail_uid);
 
+    // Redirect all DB records pointing to old_uid to point to new_uid instead
+    void redirect_uid(const std::string& folder, uint32_t old_uid, uint32_t new_uid);
+
     // Find duplicate blocks: same file_md5 + block_index in same folder
     // Returns groups of duplicates (each group has >= 2 records)
     std::vector<std::vector<BlockRecord>> find_duplicates(const std::string& folder);

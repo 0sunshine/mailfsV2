@@ -119,12 +119,22 @@ void BlockStore::delete_by_uid(const std::string& folder, uint32_t mail_uid) {
     stmt.exec();
 }
 
+void BlockStore::redirect_uid(const std::string& folder, uint32_t old_uid, uint32_t new_uid) {
+    SQLite::Statement stmt(*db_,
+        "UPDATE block_index SET mail_uid=? WHERE mail_folder=? AND mail_uid=?");
+    stmt.bind(1, static_cast<int>(new_uid));
+    stmt.bind(2, folder);
+    stmt.bind(3, static_cast<int>(old_uid));
+    stmt.exec();
+}
+
 std::vector<std::vector<BlockRecord>> BlockStore::find_duplicates(const std::string& folder) {
-    // Find (file_md5, block_index) pairs that appear more than once
+    // Find (file_md5, block_index) pairs with more than one distinct mail_uid
+    // (records already redirected to the same UID are not duplicates)
     SQLite::Statement find_dup(*db_,
         "SELECT file_md5, block_index FROM block_index "
         "WHERE mail_folder=? "
-        "GROUP BY file_md5, block_index HAVING COUNT(*)>1");
+        "GROUP BY file_md5, block_index HAVING COUNT(DISTINCT mail_uid)>1");
     find_dup.bind(1, folder);
 
     std::vector<std::vector<BlockRecord>> groups;
@@ -132,16 +142,23 @@ std::vector<std::vector<BlockRecord>> BlockStore::find_duplicates(const std::str
         std::string fmd5 = find_dup.getColumn(0).getString();
         int bidx         = find_dup.getColumn(1).getInt();
 
+        // One representative record per distinct mail_uid (earliest id)
         SQLite::Statement get_recs(*db_,
             "SELECT id, mail_folder, local_path, filename, file_md5, block_md5, "
             "file_size, block_size, block_index, total_blocks, mail_uid, "
             "create_time, owner, content_type "
             "FROM block_index "
             "WHERE mail_folder=? AND file_md5=? AND block_index=? "
+            "  AND id IN (SELECT MIN(id) FROM block_index "
+            "              WHERE mail_folder=? AND file_md5=? AND block_index=? "
+            "              GROUP BY mail_uid) "
             "ORDER BY create_time ASC, mail_uid ASC");
         get_recs.bind(1, folder);
         get_recs.bind(2, fmd5);
         get_recs.bind(3, bidx);
+        get_recs.bind(4, folder);
+        get_recs.bind(5, fmd5);
+        get_recs.bind(6, bidx);
 
         std::vector<BlockRecord> group;
         while (get_recs.executeStep()) {

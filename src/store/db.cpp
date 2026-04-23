@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS block_index (
     create_time     TEXT    NOT NULL,
     owner           TEXT    NOT NULL DEFAULT '',
     content_type    TEXT    NOT NULL DEFAULT 'plain',
-    UNIQUE(mail_folder, mail_uid)
+    UNIQUE(mail_folder, local_path, block_index)
 );
 
 CREATE INDEX IF NOT EXISTS idx_block_folder_path
