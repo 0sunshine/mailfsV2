@@ -155,6 +155,75 @@ inline std::string base64_encode_wrapped(const uint8_t* data, size_t len) {
     return out;
 }
 
+// ── XOR obfuscation ───────────────────────────────────────────────────────────
+// Lightweight reversible obfuscation for metadata fields (filename, local_path).
+// NOT cryptographically secure — intended to avoid plaintext filenames in emails.
+
+static const uint8_t OBFS_KEY[] = {
+    0x4d,0x61,0x69,0x6c,0x46,0x53,0x58,0x4f,
+    0x52,0x4b,0x65,0x79,0x31,0x32,0x33,0x34   // "MailFSXORKey1234"
+};
+
+inline std::string xor_encrypt(const std::string& text) {
+    if (text.empty()) return text;
+    static const char HEX[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(text.size() * 2);
+    for (size_t i = 0; i < text.size(); ++i) {
+        uint8_t b = static_cast<uint8_t>(text[i]) ^ OBFS_KEY[i % sizeof(OBFS_KEY)];
+        out += HEX[b >> 4];
+        out += HEX[b & 0xf];
+    }
+    return out;
+}
+
+inline std::string xor_decrypt(const std::string& hex) {
+    if (hex.empty()) return hex;
+    // If the input is not a pure hex string it was encrypted with a different key;
+    // return the raw value so the caller can still display something.
+    for (char c : hex) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+            return hex;
+    }
+    auto nibble = [](char c) -> uint8_t {
+        if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+        return static_cast<uint8_t>(c - 'A' + 10);
+    };
+    std::string out;
+    out.reserve(hex.size() / 2);
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        uint8_t b = static_cast<uint8_t>((nibble(hex[i]) << 4) | nibble(hex[i + 1]));
+        b ^= OBFS_KEY[(i / 2) % sizeof(OBFS_KEY)];
+        out += static_cast<char>(b);
+    }
+    // Validate UTF-8; if invalid, return original hex (encrypted with a different key)
+    for (size_t i = 0; i < out.size(); ) {
+        unsigned char c = static_cast<unsigned char>(out[i]);
+        int extra = 0;
+        if      (c < 0x80) { ++i; continue; }
+        else if (c < 0xC2) return hex;
+        else if (c < 0xE0) extra = 1;
+        else if (c < 0xF0) extra = 2;
+        else if (c < 0xF8) extra = 3;
+        else return hex;
+        if (i + extra >= out.size()) return hex;
+        for (int j = 1; j <= extra; ++j) {
+            if ((static_cast<unsigned char>(out[i + j]) & 0xC0) != 0x80) return hex;
+        }
+        i += 1 + extra;
+    }
+    return out;
+}
+
+// Returns true when the last path segment of a folder starts with '.'
+// e.g. "OtherFiles/.private" → true,  "OtherFiles/videos" → false
+inline bool is_encrypted_folder(const std::string& folder) {
+    auto pos = folder.rfind('/');
+    const std::string& last = (pos == std::string::npos) ? folder : folder.substr(pos + 1);
+    return !last.empty() && last[0] == '.';
+}
+
 inline std::vector<uint8_t> base64_decode(const std::string& in) {
     static const int8_t DECODE[256] = {
         -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,

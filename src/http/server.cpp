@@ -4,9 +4,9 @@
 #include "../store/db.h"
 #include "../store/block_store.h"
 #include "../sync/syncer.h"
+#include "../crypto/crypto.h"
 #include <httplib.h>
 #include <nlohmann/json.hpp>
-#include "../crypto/crypto.h"
 #include <iostream>
 #include <sstream>
 #include <vector>
@@ -52,6 +52,17 @@ void run_http_server(const HttpServerOptions& opts) {
             sync_folder(opts.account, folder, opts.retry, opts.db_path);
             BlockStore store(db);
             auto tree = build_file_tree(store, folder);
+            // Decrypt metadata fields for encrypted folders before returning to client
+            if (is_encrypted_folder(folder)) {
+                for (auto& entry : tree) {
+                    if (entry.contains("local_path"))
+                        entry["local_path"] = xor_decrypt(entry["local_path"].get<std::string>());
+                    if (entry.contains("filename"))
+                        entry["filename"] = xor_decrypt(entry["filename"].get<std::string>());
+                    if (entry.contains("name"))
+                        entry["name"] = xor_decrypt(entry["name"].get<std::string>());
+                }
+            }
             res.set_content(tree.dump(2), "application/json");
         } catch (const std::exception& e) {
             res.status = 500;
@@ -74,13 +85,16 @@ void run_http_server(const HttpServerOptions& opts) {
         }
         std::string folder     = req.get_param_value("folder");
         std::string local_path = req.get_param_value("path");
+        // In encrypted folders the DB key is the encrypted path
+        std::string lookup_path = is_encrypted_folder(folder)
+            ? xor_encrypt(local_path) : local_path;
 
         try {
             // Get file metadata
             uint64_t file_size = 0;
             {
                 BlockStore chk(db);
-                auto blks = chk.get_blocks(folder, local_path);
+                auto blks = chk.get_blocks(folder, lookup_path);
                 if (blks.empty()) {
                     res.status = 404;
                     res.set_content("File not found", "text/plain");
@@ -91,13 +105,10 @@ void run_http_server(const HttpServerOptions& opts) {
 
             res.set_header("Accept-Ranges", "bytes");
 
-            // httplib handles Range header validation and 206/Content-Range automatically
-            // when we declare the full file_size. The provider receives the actual byte
-            // offset requested via the `offset` parameter.
             res.set_content_provider(
                 static_cast<size_t>(file_size),
                 "application/octet-stream",
-                [db, folder, local_path, &opts](size_t offset, size_t length,
+                [db, folder, lookup_path, &opts](size_t offset, size_t length,
                                                 httplib::DataSink& sink) -> bool {
                     try {
                         BlockStore store(db);
@@ -108,7 +119,7 @@ void run_http_server(const HttpServerOptions& opts) {
                         range.range_end    = static_cast<uint64_t>(offset + length - 1);
                         uint64_t cl = 0, ts = 0;
                         stream_download(
-                            opts.account, store, folder, local_path,
+                            opts.account, store, folder, lookup_path,
                             range, opts.retry,
                             [&](const char* data, size_t len) -> bool {
                                 return sink.write(data, len);

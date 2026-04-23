@@ -23,6 +23,7 @@
 #include "download/downloader.h"
 #include "dedup/dedup.h"
 #include "http/server.h"
+#include "crypto/crypto.h"
 #include <nlohmann/json.hpp>
 
 namespace fs = std::filesystem;
@@ -194,7 +195,10 @@ int cmd_download(int argc, char** argv) {
 
     try {
         auto ac = require_account(cfg, acct_name);
-        DownloadOptions opts{folder, remote_path, output};
+        // In encrypted folders the DB key is the encrypted path
+        std::string lookup_path = is_encrypted_folder(folder)
+            ? xor_encrypt(remote_path) : remote_path;
+        DownloadOptions opts{folder, lookup_path, output};
         download_file(ac, opts, cfg.retry, cfg.db_path,
             [](const DownloadProgress& p) {
                 std::cout << "\r  Block " << p.block_index
@@ -223,13 +227,14 @@ int cmd_list(int argc, char** argv) {
         auto db = open_db(cfg.db_path);
         BlockStore store(db);
         auto files = store.list_files(folder);
+        bool enc = is_encrypted_folder(folder);
 
         if (json_output) {
             nlohmann::json arr = nlohmann::json::array();
             for (const auto& fi : files) {
                 arr.push_back({
-                    {"local_path",   fi.local_path},
-                    {"filename",     fi.filename},
+                    {"local_path",   enc ? xor_decrypt(fi.local_path) : fi.local_path},
+                    {"filename",     enc ? xor_decrypt(fi.filename)   : fi.filename},
                     {"file_md5",     fi.file_md5},
                     {"file_size",    fi.file_size},
                     {"total_blocks", fi.total_blocks},
@@ -240,7 +245,8 @@ int cmd_list(int argc, char** argv) {
             std::cout << arr.dump(2) << "\n";
         } else {
             for (const auto& fi : files) {
-                std::cout << fi.local_path
+                std::string path = enc ? xor_decrypt(fi.local_path) : fi.local_path;
+                std::cout << path
                           << "  (" << fi.file_size << " bytes, "
                           << fi.total_blocks << " blocks)\n";
             }
@@ -269,7 +275,9 @@ int cmd_delete(int argc, char** argv) {
 
         auto db = open_db(cfg.db_path);
         BlockStore store(db);
-        auto blocks = store.get_blocks(folder, remote_path);
+        std::string lookup_path = is_encrypted_folder(folder)
+            ? xor_encrypt(remote_path) : remote_path;
+        auto blocks = store.get_blocks(folder, lookup_path);
         if (blocks.empty()) {
             std::cerr << "File not found: " << remote_path << "\n";
             return 1;
