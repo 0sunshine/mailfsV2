@@ -6,6 +6,7 @@
 #include "../fs/splitter.h"
 #include "../store/db.h"
 #include "../store/block_store.h"
+#include "../crypto/crypto.h"
 #include <filesystem>
 #include <sstream>
 #include <iomanip>
@@ -74,14 +75,19 @@ void upload_file(const AccountConfig& account,
     std::string file_md5 = fhi.file_md5;
     uint32_t total_blocks = fhi.total_blocks;
 
+    // Determine encryption mode from folder name
+    bool encrypted = is_encrypted_folder(opts.mail_folder);
+    std::string stored_filename  = encrypted ? xor_encrypt(filename)   : filename;
+    std::string stored_localpath = encrypted ? xor_encrypt(local_path) : local_path;
+    std::string content_type_str = encrypted ? "encrypted" : "plain";
+
     // Second pass: upload each block
     split_file(opts.file_path, chunk_size, [&](BlockInfo&& block) {
-        // Skip if already in DB (resume upload)
-        auto existing = store.get_blocks(opts.mail_folder, local_path);
+        // Skip if already in DB (resume upload) — use stored (possibly encrypted) path
+        auto existing = store.get_blocks(opts.mail_folder, stored_localpath);
         for (const auto& r : existing) {
             if (r.block_index == block.block_index &&
                 r.block_md5 == block.block_md5) {
-                // Already uploaded
                 if (progress_cb) {
                     progress_cb({block.block_index, total_blocks, r.mail_uid});
                 }
@@ -89,9 +95,11 @@ void upload_file(const AccountConfig& account,
             }
         }
 
-        // Build metadata body
-        std::string encoded_filename = url_encode_filename(filename);
-        std::string subject = encoded_filename + "/plain/" +
+        // Build subject: use stored (possibly encrypted) filename, no URL-encoding needed
+        // for encrypted hex strings; plain mode still URL-encodes for non-ASCII filenames.
+        std::string subject_name = encrypted ? stored_filename
+                                             : url_encode_filename(filename);
+        std::string subject = subject_name + "/" + content_type_str + "/" +
             std::to_string(block.block_index) + "-" +
             std::to_string(total_blocks);
 
@@ -103,13 +111,13 @@ void upload_file(const AccountConfig& account,
         meta << "blocksize:" << block.block_size << "\n";
         meta << "createtime:" << create_time << "\n";
         meta << "owner:" << opts.owner << "\n";
-        meta << "localpath:" << local_path << "\n";
+        meta << "localpath:" << stored_localpath << "\n";
         meta << "mailfolder:" << opts.mail_folder << "\n";
 
         MimeParams mp;
         mp.subject       = subject;
         mp.metadata_body = meta.str();
-        mp.filename      = filename;
+        mp.filename      = stored_filename;   // attachment name is obfuscated in encrypted mode
         mp.block_data    = std::move(block.data);
         mp.from_addr     = "mailfs@localhost";
         mp.to_addr       = "mailfs@localhost";
@@ -117,11 +125,11 @@ void upload_file(const AccountConfig& account,
         auto raw = build_mime_message(mp);
         uint32_t uid = imap_append_message(conn, opts.mail_folder, raw, retry);
 
-        // Record in DB
+        // Record in DB using stored (possibly encrypted) values
         BlockRecord rec;
         rec.mail_folder  = opts.mail_folder;
-        rec.local_path   = local_path;
-        rec.filename     = filename;
+        rec.local_path   = stored_localpath;
+        rec.filename     = stored_filename;
         rec.file_md5     = file_md5;
         rec.block_md5    = block.block_md5;
         rec.file_size    = fhi.file_size;
@@ -131,7 +139,7 @@ void upload_file(const AccountConfig& account,
         rec.mail_uid     = uid;
         rec.create_time  = create_time;
         rec.owner        = opts.owner;
-        rec.content_type = "plain";
+        rec.content_type = content_type_str;
         store.upsert(rec);
 
         if (progress_cb) {
