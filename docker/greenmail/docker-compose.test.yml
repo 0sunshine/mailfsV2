@@ -1,0 +1,14 @@
+version: "3.8"
+
+services:
+  greenmail:
+    image: greenmail/standalone:2.0.1
+    ports:
+      - "3993:3993"  # IMAPS
+    environment:
+      - GREENMAIL_OPTS=-Dgreenmail.setup.test.imaps -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=test:password -Dgreenmail.verbose
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "3993"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

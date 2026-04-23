@@ -1,0 +1,63 @@
+#include "downloader.h"
+#include "../imap/client.h"
+#include "../imap/fetch.h"
+#include "../mime/parser.h"
+#include "../fs/merger.h"
+#include "../store/db.h"
+#include "../store/block_store.h"
+#include "../sync/syncer.h"
+#include <stdexcept>
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+void download_file(const AccountConfig& account,
+                   const DownloadOptions& opts,
+                   const RetryConfig& retry,
+                   const std::string& db_path,
+                   std::function<void(const DownloadProgress&)> progress_cb) {
+    // Auto-sync before download
+    sync_folder(account, opts.mail_folder, retry, db_path);
+
+    auto db = open_db(db_path);
+    BlockStore store(db);
+
+    auto blocks = store.get_blocks(opts.mail_folder, opts.local_path);
+    if (blocks.empty()) {
+        throw std::runtime_error(
+            "File not found in index: " + opts.local_path +
+            " in folder " + opts.mail_folder);
+    }
+
+    uint32_t total = blocks[0].total_blocks;
+    if (blocks.size() != total) {
+        throw std::runtime_error(
+            "Incomplete file: have " + std::to_string(blocks.size()) +
+            " of " + std::to_string(total) + " blocks");
+    }
+
+    ImapConn conn = make_conn(account);
+    std::string file_md5 = blocks[0].file_md5;
+
+    std::vector<std::vector<uint8_t>> block_data(total);
+
+    for (const auto& rec : blocks) {
+        if (progress_cb) progress_cb({rec.block_index, total});
+
+        auto raw = imap_fetch_message(conn, opts.mail_folder, rec.mail_uid, retry);
+        std::string raw_str(raw.begin(), raw.end());
+        auto data = extract_attachment(raw_str);
+
+        if (data.empty()) {
+            throw std::runtime_error(
+                "Empty attachment in UID " + std::to_string(rec.mail_uid));
+        }
+
+        block_data[rec.block_index] = std::move(data);
+    }
+
+    // Ensure output directory exists
+    fs::create_directories(fs::path(opts.output_path).parent_path());
+
+    merge_blocks(block_data, opts.output_path, file_md5);
+}
