@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS block_index (
 CREATE INDEX IF NOT EXISTS idx_block_folder_path
     ON block_index(mail_folder, local_path);
 
+CREATE INDEX IF NOT EXISTS idx_block_folder_uid
+    ON block_index(mail_folder, mail_uid);
+
+CREATE INDEX IF NOT EXISTS idx_block_dedup
+    ON block_index(mail_folder, file_md5, block_index);
+
 CREATE INDEX IF NOT EXISTS idx_block_file_md5
     ON block_index(file_md5);
 
