@@ -43,7 +43,7 @@
 - [X] T012 Implement IMAP folder management in `src/imap/folder.h` / `src/imap/folder.cpp`: CREATE folder (CURLOPT_CUSTOMREQUEST = "CREATE"), LIST mailboxes, check folder existence; wrap all calls with retry wrapper from T009
 - [X] T013 [P] Implement UID list query in `src/imap/uid_ops.h` / `src/imap/uid_ops.cpp`: UID SEARCH ALL (returns full UID list for a folder), UID STORE +FLAGS (\Deleted) + EXPUNGE for deletion; wrap with retry
 - [X] T014 [P] Implement email body metadata parser in `src/mime/parser.h` / `src/mime/parser.cpp`: parse raw email body text into `EmailBodyMeta` struct (split on `\n`, tokenise on first `:`), decode `subject` field into filename (curl_easy_unescape), content_type, block_index, total_blocks
-- [X] T015 Implement `block_index` table CRUD in `src/store/block_store.h` / `src/store/block_store.cpp`: `upsert(BlockRecord)`, `query_by_local_path(folder, path) → vector<BlockRecord>` sorted by block_index, `query_by_file_md5(folder, md5)`, `remove_by_uid(uid)`, `find_duplicates(folder) → map<pair<md5,idx>, vector<uid>>`
+- [X] T015 Implement `block_index` table CRUD in `src/store/block_store.h` / `src/store/block_store.cpp`: `upsert(BlockRecord)`, `get_blocks(folder, path) → vector<BlockRecord>` sorted by block_index (1-based), `list_files(folder)`, `remove_by_uid(uid)`, `redirect_uid(folder, old_uid, new_uid)`, `find_duplicates(folder)` using `COUNT(DISTINCT mail_uid) > 1`; UNIQUE constraint is `(mail_folder, local_path, block_index)`
 - [X] T016 [P] Implement `sync_state` table CRUD in `src/store/sync_state.h` / `src/store/sync_state.cpp`: `get_last_uid(folder)`, `set_last_uid(folder, uid)`, `update_synced_at(folder)`
 - [X] T017 Wire `mailfs account add` command in `src/main.cpp`: parse `--name`, `--host`, `--port`, `--user`; prompt for password without echo; call `AccountStore::insert`; print confirmation
 
@@ -149,7 +149,7 @@
 **Independent Test**: 手动为同一文件同一块索引 APPEND 两封邮件，sync 后运行 dedup check，验证检测到冗余；dedup clean 后验证仅保留最早的一封，DB 记录一致（Env A + Env B）
 
 - [X] T043 Implement duplicate detector in `src/dedup/dedup.h` / `src/dedup/dedup.cpp`: SQL query `SELECT file_md5, block_index, COUNT(*), GROUP_CONCAT(mail_uid||':'||create_time) FROM block_index WHERE mail_folder=? GROUP BY file_md5, block_index HAVING COUNT(*)>1`; parse results into `DuplicateGroup` structs (fileMD5, blockIndex, list of {uid, createTime})
-- [X] T044 Implement duplicate cleaner in `src/dedup/dedup.cpp`: for each `DuplicateGroup` sort by `create_time` ASC then `mail_uid` ASC, keep first, expunge remaining UIDs via `UidOps::expunge_batch` (skip if already absent remotely), remove from `BlockStore`; return count of deleted emails
+- [X] T044 Implement duplicate cleaner in `src/dedup/dedup.cpp`: for each group sort by `create_time` ASC then `mail_uid` ASC, keep first (`kept_uid`); for each redundant UID: call `BlockStore::redirect_uid(folder, old_uid, kept_uid)` to UPDATE rows (not delete), then expunge via `UidOps`; return count of deleted emails. Detection query uses `COUNT(DISTINCT mail_uid) > 1` to avoid re-detecting already-redirected groups.
 - [X] T045 Wire `mailfs dedup check` and `mailfs dedup clean` CLI commands in `src/main.cpp`: parse `--folder`, `--dry-run` (clean only); auto-trigger sync before check; print duplicate report; for clean print deleted count per group
 - [X] T046 [P] Write integration test for dedup in `tests/integration/test_dedup.cpp` (Env A): APPEND same block email twice to Greenmail, sync, assert `dedup check` returns 1 duplicate group with 2 UIDs; run `dedup clean`, assert 1 email remains in folder, 1 row in block_index; assert kept UID is the one with earlier create_time
 
@@ -157,7 +157,7 @@
 
 ---
 
-## Phase 10: Polish & Cross-Cutting Concerns
+## Phase 10: Polish & Cross-Cutting Concerns (original scope)
 
 **Purpose**: 完善跨功能点的共用能力和测试基础设施
 
@@ -167,6 +167,20 @@
 - [X] T050 [P] Add `Content-Disposition` filename encoding in `src/http/file_download.cpp`: use RFC 5987 `filename*=UTF-8''<percent-encoded>` for non-ASCII filenames in download response header
 - [X] T051 Wire `--verbose` global flag throughout: when set, print each libcurl request URL, each DB query, and each retry attempt to stderr
 - [X] T052 Validate `quickstart.md` end-to-end: follow all steps against a clean build environment, fix any discrepancies between documented commands and actual CLI behaviour
+
+---
+
+## Phase 11: User Story 8 — 加密文件夹模式 (Priority: P3)
+
+**Goal**: 文件夹名最后一段以 `.` 开头时，自动对 filename/localpath 元数据进行 XOR 混淆存储；CLI 和 HTTP 接口自动解混淆后展示
+
+**Independent Test**: 上传文件到 `.`-prefix 文件夹，验证邮件主题为 hex 混淆串；`list` 显示原始文件名；`download` 可正常下载并通过 fileMD5 校验（Env A + Env B）
+
+- [X] T053 [P] Implement XOR obfuscation in `src/crypto/crypto.h` (header-only): `xor_encrypt(text) → hex`, `xor_decrypt(hex) → text` (with UTF-8 validation fallback), `is_encrypted_folder(folder) → bool` (checks if last path segment starts with `.`); key = `{0xa3,0x5f,0xe1,0x7c,0x92,0x4b,0xd8,0x06,0xf7,0x31,0x6e,0xb4}`
+- [X] T054 Wire encryption into `src/upload/uploader.cpp`: detect `is_encrypted_folder`, obfuscate `filename` and `local_path` before building MIME body/subject and writing DB record; set `content_type = "encrypted"`; use obfuscated path as resume-check lookup key
+- [X] T055 Wire decryption into `src/main.cpp` (`cmd_download`, `cmd_list`, `cmd_delete`): encrypt remote_path for DB lookup when folder is encrypted; decrypt `local_path`/`filename` before display in `list`
+- [X] T056 Wire decryption into `src/http/server.cpp`: in `/api/files` handler decrypt `local_path`, `filename`, `name` fields before JSON serialisation for encrypted folders; in `/download` handler encrypt `path` query param before DB lookup
+- [X] T057 Add `--chunk-size` flag to `mailfs upload` in `src/main.cpp`; parse and pass to `UploadOptions::chunk_size`; default 2097152
 
 ---
 

@@ -85,6 +85,8 @@ Return the file list for a mail folder as a JSON tree, organized by `localpath` 
 | `owner` | string | file only | Owner identifier |
 | `download_url` | string | file only | Relative URL to download this file |
 
+**Encrypted folders**: if `folder` last segment starts with `.`, the server automatically XOR-decodes `local_path`, `filename`, and `name` fields in all returned nodes before serialising to JSON. Clients receive plaintext values regardless of storage mode.
+
 **Error responses**:
 - `400 Bad Request` — missing `folder` parameter
 - `401 Unauthorized` — auth required
@@ -143,6 +145,8 @@ Accept-Ranges: bytes
 - `409 Conflict` — file is incomplete (missing blocks); body: `{"error": "file incomplete: 143/856 blocks missing"}`
 - `416 Range Not Satisfiable` — Range start ≥ filesize; includes `Content-Range: bytes */<filesize>`
 - `500 Internal Server Error` — IMAP error, blockMD5 mismatch, etc.
+
+**Encrypted folders**: if `folder` last segment starts with `.`, the `path` query parameter (original plaintext path) is XOR-obfuscated before querying the DB (since the DB stores obfuscated paths). The downloaded bytes are the raw block bytes — block data itself is not encrypted.
 
 **Notes**:
 - Client disconnect during streaming: server stops fetching further IMAP blocks immediately, releases connection

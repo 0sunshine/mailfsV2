@@ -15,26 +15,32 @@ Each row represents one email (one block of one file).
 ```sql
 CREATE TABLE IF NOT EXISTS block_index (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    mail_uid     TEXT    NOT NULL,
     mail_folder  TEXT    NOT NULL,
+    local_path   TEXT    NOT NULL,
+    filename     TEXT    NOT NULL,
     file_md5     TEXT    NOT NULL,
     block_md5    TEXT    NOT NULL,
-    block_index  INTEGER NOT NULL,   -- 0-based
-    total_blocks INTEGER NOT NULL,
     file_size    INTEGER NOT NULL,   -- total file bytes
     block_size   INTEGER NOT NULL,   -- bytes in this block (last block may differ)
-    content_type TEXT    NOT NULL DEFAULT 'plain',
+    block_index  INTEGER NOT NULL,   -- 1-based; block 1 = first chunk
+    total_blocks INTEGER NOT NULL,
+    mail_uid     INTEGER NOT NULL,   -- IMAP UID; after dedup, multiple rows may share one UID
     create_time  TEXT    NOT NULL,   -- ISO 8601
     owner        TEXT    NOT NULL,
-    local_path   TEXT    NOT NULL,
-    synced_at    TEXT    NOT NULL,
-    UNIQUE(mail_folder, mail_uid)
+    content_type TEXT    NOT NULL DEFAULT 'plain',  -- 'plain' | 'encrypted'
+    UNIQUE(mail_folder, local_path, block_index)
 );
 
-CREATE INDEX IF NOT EXISTS idx_file_lookup  ON block_index (mail_folder, file_md5);
-CREATE INDEX IF NOT EXISTS idx_local_path   ON block_index (mail_folder, local_path);
-CREATE INDEX IF NOT EXISTS idx_block_order  ON block_index (file_md5, block_index);
+-- Indexes
+CREATE INDEX IF NOT EXISTS idx_block_folder_path ON block_index (mail_folder, local_path);
+CREATE INDEX IF NOT EXISTS idx_block_folder_uid  ON block_index (mail_folder, mail_uid);
+CREATE INDEX IF NOT EXISTS idx_block_dedup       ON block_index (mail_folder, file_md5, block_index);
+CREATE INDEX IF NOT EXISTS idx_block_file_md5    ON block_index (file_md5);
 ```
+
+**Notes on `content_type`**: `'plain'` for regular folders; `'encrypted'` when folder's last path segment starts with `.`. In encrypted mode, `local_path`, `filename`, and the `subject` field in the email body store XOR-obfuscated hex strings instead of plaintext values.
+
+**Notes on `mail_uid` after dedup**: After `dedup clean`, multiple rows may share the same `mail_uid` (all redirected to the surviving email's UID). This is intentional — it allows all paths sharing the same physical block to continue downloading after cleanup.
 
 ### Table: `sync_state`
 
@@ -72,19 +78,19 @@ CREATE TABLE IF NOT EXISTS account_config (
 ```cpp
 struct BlockRecord {
     int64_t     id;
-    std::string mail_uid;
     std::string mail_folder;
+    std::string local_path;     // encrypted hex in encrypted folders
+    std::string filename;       // encrypted hex in encrypted folders
     std::string file_md5;
     std::string block_md5;
-    int         block_index;    // 0-based
-    int         total_blocks;
-    int64_t     file_size;
-    int         block_size;     // bytes in this block
-    std::string content_type;
+    uint64_t    file_size;
+    uint32_t    block_size;     // bytes in this block
+    uint32_t    block_index;    // 1-based; first block = 1
+    uint32_t    total_blocks;
+    uint32_t    mail_uid;       // after dedup, multiple rows may share one UID
     std::string create_time;    // ISO 8601
     std::string owner;
-    std::string local_path;
-    std::string synced_at;
+    std::string content_type;   // "plain" | "encrypted"
 };
 ```
 
@@ -110,21 +116,21 @@ struct FileInfo {
 
 ```cpp
 struct EmailBodyMeta {
-    // Raw fields parsed from body lines
-    std::string subject;        // e.g. "filename.mp4/plain/714-856"
+    // Raw fields parsed from body lines (key:value)
+    std::string subject;        // e.g. "filename.mp4/plain/714-856" or "<hex>/encrypted/714-856"
     std::string file_md5;
     std::string block_md5;
-    int64_t     file_size{0};
-    int         block_size{0};
+    uint64_t    file_size{0};
+    uint32_t    block_size{0};
     std::string create_time;
     std::string owner;
-    std::string local_path;
+    std::string local_path;     // stored value (may be encrypted hex)
     std::string mail_folder;
     // Derived from subject:
-    std::string file_name;      // URL-decoded filename component
-    std::string content_type;
-    int         block_index{0};
-    int         total_blocks{0};
+    std::string file_name;      // stored value (may be encrypted hex; URL-decoded in plain mode)
+    std::string content_type;   // "plain" | "encrypted"
+    uint32_t    block_index{0}; // 1-based
+    uint32_t    total_blocks{0};
 };
 ```
 
@@ -159,17 +165,19 @@ struct RetryConfig {
 
 ## Email Wire Format (MIME)
 
+**Plain mode** (folder last segment does NOT start with `.`):
+
 ```
 MIME-Version: 1.0
-From: <owner@example.com>
-To: <owner@example.com>
-Subject: mailfs-block
+From: mailfs@localhost
+To: mailfs@localhost
+Subject: <url-encoded-filename>/plain/<blockIndex>-<totalBlocks>
 Content-Type: multipart/mixed; boundary="MAILFS_BOUNDARY"
 
 --MAILFS_BOUNDARY
 Content-Type: text/plain; charset=utf-8
 
-subject:<url-encoded-filename>/<contentType>/<blockIndex>-<totalBlocks>
+subject:<url-encoded-filename>/plain/<blockIndex>-<totalBlocks>
 filemd5:<hex32>
 blockmd5:<hex32>
 filesize:<decimal>
@@ -182,18 +190,32 @@ mailfolder:<imap folder path>
 --MAILFS_BOUNDARY
 Content-Type: application/octet-stream
 Content-Transfer-Encoding: base64
-Content-Disposition: attachment; filename="<blockIndex>.bin"
+Content-Disposition: attachment; filename="<stored-filename>"
 
-<base64-encoded block bytes, 76 chars per line>
+<base64-encoded block bytes>
 --MAILFS_BOUNDARY--
 ```
 
-**Filename encoding**: URL-percent-encode the filename component in `subject` (RFC 3986).  
-Use `curl_easy_escape` / `curl_easy_unescape` for encode/decode (already available via libcurl).
+**Encrypted mode** (folder last segment starts with `.`, e.g. `其他文件夹/.private`):
 
-**Base64**: Use OpenSSL `EVP_EncodeBlock` / `EVP_DecodeBlock` (transitive dependency via libcurl).
+Same structure, but `filename`, `localpath` in the body and in the `Subject` header are replaced with XOR-obfuscated hex strings; `contentType` = `encrypted`.
 
-**MD5**: Use OpenSSL `EVP_MD_CTX` with `EVP_md5()`.
+```
+subject:<hex-obfuscated-filename>/encrypted/<blockIndex>-<totalBlocks>
+...
+localpath:<hex-obfuscated-localpath>
+```
+
+**Block numbering**: 1-based. Block 1 = first chunk, block `totalBlocks` = last chunk.  
+Example (last block of 856-block file): `filename.mp4/plain/856-856`
+
+**Filename encoding (plain mode)**: URL-percent-encode non-alphanumeric characters in `subject` (RFC 3986); use `curl_easy_escape` / `curl_easy_unescape` or equivalent.
+
+**Filename encoding (encrypted mode)**: XOR each byte with the 12-byte key (`0xa3,0x5f,0xe1,0x7c,0x92,0x4b,0xd8,0x06,0xf7,0x31,0x6e,0xb4`, cycling), output as lowercase hex string. No URL encoding needed.
+
+**Base64**: Standard MIME base64 (76 chars per line).
+
+**MD5**: Standard MD5, hex-encoded lowercase.
 
 ---
 
@@ -246,15 +268,22 @@ Use `curl_easy_escape` / `curl_easy_unescape` for encode/decode (already availab
 ### Duplicate Cleanup
 
 ```
-[QUERY]
-  SELECT file_md5, block_index, COUNT(*), GROUP_CONCAT(mail_uid)
+[QUERY — detect groups with multiple distinct UIDs]
+  SELECT file_md5, block_index, COUNT(DISTINCT mail_uid)
   FROM block_index WHERE mail_folder = ?
   GROUP BY file_md5, block_index
-  HAVING COUNT(*) > 1
+  HAVING COUNT(DISTINCT mail_uid) > 1
+
+  (inner query selects one representative row per distinct UID to get create_time for sorting)
 
 [FOR EACH duplicate group]
-  │  keep: min(create_time), tie-break min(mail_uid)
-  │  for each redundant uid: imap::UidOps::expunge(uid) + store::BlockStore::remove(uid)
+  │  sort candidates by (create_time ASC, mail_uid ASC)
+  │  kept_uid = candidates[0].mail_uid
+  │  for each redundant uid (candidates[1..]):
+  │      store::BlockStore::redirect_uid(folder, old_uid, kept_uid)  ← UPDATE rows, not DELETE
+  │      imap::UidOps::expunge(uid)
   ▼
-[CLEAN INDEX]
+[CLEAN INDEX — all rows preserved, redundant UIDs redirected to kept_uid]
 ```
+
+**Redirect semantics**: After cleanup, multiple rows in `block_index` may share the same `mail_uid`. This allows different file paths (same physical block, different `local_path`) to all resolve to the surviving email when downloading.
