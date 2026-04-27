@@ -1,28 +1,25 @@
 #include "splitter.h"
 #include "../crypto/crypto.h"
 #include <fstream>
+#include <filesystem>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-static std::wstring utf8_to_wide(const std::string& s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring w(n - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
-    return w;
-}
+
+// On Windows with MinGW, std::ifstream doesn't accept wstring.
+// Use filesystem::path constructed from UTF-8 u8path instead.
+static inline std::filesystem::path to_fspath(const std::string& utf8) {
+#if defined(_WIN32)
+    return std::filesystem::u8path(utf8);
+#else
+    return utf8;
 #endif
+}
 
 std::string compute_md5(const uint8_t* data, size_t len) {
     return md5_hex(data, len);
 }
 
 std::string compute_md5_file(const std::string& path) {
-#ifdef _WIN32
-    std::ifstream f(utf8_to_wide(path), std::ios::binary);
-#else
-    std::ifstream f(path, std::ios::binary);
-#endif
+    std::ifstream f(to_fspath(path), std::ios::binary);
     if (!f) throw std::runtime_error("Cannot open file: " + path);
 
     crypto_detail::MD5Context ctx;
@@ -45,11 +42,7 @@ std::string compute_md5_file(const std::string& path) {
 FileHashInfo split_file(const std::string& path,
                         uint32_t chunk_size,
                         std::function<void(BlockInfo&&)> callback) {
-#ifdef _WIN32
-    std::ifstream f(utf8_to_wide(path), std::ios::binary | std::ios::ate);
-#else
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-#endif
+    std::ifstream f(to_fspath(path), std::ios::binary | std::ios::ate);
     if (!f) throw std::runtime_error("Cannot open file: " + path);
 
     uint64_t file_size = static_cast<uint64_t>(f.tellg());

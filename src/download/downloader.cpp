@@ -9,21 +9,17 @@
 #include <stdexcept>
 #include <filesystem>
 #include <fstream>
-#ifdef _WIN32
-#include <windows.h>
-static std::wstring utf8_to_wide_d(const std::string& s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring w(n - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
-    return w;
-}
-static std::wstring part_path_w(const std::string& cache_dir, size_t seq) {
-    return utf8_to_wide_d(cache_dir + "/" + std::to_string(seq) + ".bin");
-}
-#endif
 
 namespace fs = std::filesystem;
+
+// Cross-platform UTF-8 path helper (MinGW doesn't support wstring ifstream)
+static inline fs::path to_fspath(const std::string& utf8) {
+#if defined(_WIN32)
+    return fs::u8path(utf8);
+#else
+    return utf8;
+#endif
+}
 
 // Per-block cache directory: "<output>.parts/"
 static std::string parts_dir(const std::string& output_path) {
@@ -33,12 +29,8 @@ static std::string parts_dir(const std::string& output_path) {
 static bool read_cached_block(const std::string& cache_dir, size_t seq,
                                uint32_t expected_size,
                                std::vector<uint8_t>& out) {
-#ifdef _WIN32
-    std::ifstream f(part_path_w(cache_dir, seq), std::ios::binary | std::ios::ate);
-#else
-    std::ifstream f(cache_dir + "/" + std::to_string(seq) + ".bin",
-                    std::ios::binary | std::ios::ate);
-#endif
+    auto p = to_fspath(cache_dir + "/" + std::to_string(seq) + ".bin");
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
     if (!f) return false;
     auto sz = f.tellg();
     if (sz != static_cast<std::streamsize>(expected_size)) return false;
@@ -50,12 +42,8 @@ static bool read_cached_block(const std::string& cache_dir, size_t seq,
 
 static void write_cached_block(const std::string& cache_dir, size_t seq,
                                 const std::vector<uint8_t>& data) {
-#ifdef _WIN32
-    std::ofstream f(part_path_w(cache_dir, seq), std::ios::binary | std::ios::trunc);
-#else
-    std::ofstream f(cache_dir + "/" + std::to_string(seq) + ".bin",
-                    std::ios::binary | std::ios::trunc);
-#endif
+    auto p = to_fspath(cache_dir + "/" + std::to_string(seq) + ".bin");
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
     f.write(reinterpret_cast<const char*>(data.data()), data.size());
 }
 
@@ -87,25 +75,17 @@ void download_file(const AccountConfig& account,
     std::string file_md5 = blocks[0].file_md5;
     std::string cache    = parts_dir(opts.output_path);
 
-    // Ensure output and cache directories exist
-#ifdef _WIN32
-    fs::create_directories(fs::path(utf8_to_wide_d(opts.output_path)).parent_path());
-    fs::create_directories(fs::path(utf8_to_wide_d(cache)));
-#else
-    fs::create_directories(fs::path(opts.output_path).parent_path());
-    fs::create_directories(fs::path(cache));
-#endif
+    fs::create_directories(to_fspath(opts.output_path).parent_path());
+    fs::create_directories(to_fspath(cache));
 
     ImapConn conn = make_conn(account);
 
-    // blocks are already sorted by block_index ASC from get_blocks()
     std::vector<std::vector<uint8_t>> block_data(total);
 
     for (size_t seq = 0; seq < blocks.size(); ++seq) {
         const auto& rec = blocks[seq];
         if (progress_cb) progress_cb({static_cast<uint32_t>(seq + 1), total});
 
-        // Resume: reuse cached block if size matches
         if (read_cached_block(cache, seq, rec.block_size, block_data[seq])) {
             continue;
         }
@@ -124,11 +104,5 @@ void download_file(const AccountConfig& account,
     }
 
     merge_blocks(block_data, opts.output_path, file_md5);
-
-    // Clean up cache on success
-#ifdef _WIN32
-    fs::remove_all(fs::path(utf8_to_wide_d(cache)));
-#else
-    fs::remove_all(fs::path(cache));
-#endif
+    fs::remove_all(to_fspath(cache));
 }

@@ -2,7 +2,34 @@
 #include "imap_url.h"
 #include "retry.h"
 #include <sstream>
+#include <cctype>
 #include <curl/curl.h>
+
+static std::string decode_quoted_printable(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '=' && i + 2 < s.size()) {
+            char a = s[i+1], b = s[i+2];
+            if (a == '\r' || a == '\n') { // soft line break
+                i += (a == '\r' && i+3 < s.size() && s[i+3] == '\n') ? 2 : 1;
+            } else if (std::isxdigit((unsigned char)a) && std::isxdigit((unsigned char)b)) {
+                auto hex = [](char c) -> int {
+                    if (c >= '0' && c <= '9') return c - '0';
+                    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                    return c - 'A' + 10;
+                };
+                out += static_cast<char>((hex(a) << 4) | hex(b));
+                i += 2;
+            } else {
+                out += s[i];
+            }
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
+}
 
 static size_t write_bytes(char* ptr, size_t size, size_t nmemb, void* ud) {
     auto* v = static_cast<std::vector<uint8_t>*>(ud);
@@ -90,6 +117,11 @@ std::string imap_fetch_body_text(const ImapConn& conn,
     // Find end of part1 headers
     auto part1_body = msg.find("\r\n\r\n", part1);
     if (part1_body == std::string::npos) return "";
+
+    // Check Content-Transfer-Encoding of this part
+    std::string part1_headers = msg.substr(part1, part1_body - part1);
+    bool is_qp = part1_headers.find("quoted-printable") != std::string::npos;
+
     part1_body += 4;
     // Find next boundary
     auto part1_end = msg.find(boundary, part1_body);
@@ -97,5 +129,6 @@ std::string imap_fetch_body_text(const ImapConn& conn,
     // Strip trailing \r\n
     size_t len = part1_end - part1_body;
     if (len >= 2) len -= 2;
-    return msg.substr(part1_body, len);
+    std::string body_text = msg.substr(part1_body, len);
+    return is_qp ? decode_quoted_printable(body_text) : body_text;
 }
