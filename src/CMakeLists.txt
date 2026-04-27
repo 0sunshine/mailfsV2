@@ -20,6 +20,8 @@ set(MAILFS_LIB_SOURCES
     dedup/dedup.cpp
     http/file_list.cpp
     http/file_download.cpp
+    http/file_upload.cpp
+    http/config_api.cpp
     http/server.cpp
 )
 

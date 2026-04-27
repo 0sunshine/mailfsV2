@@ -2,28 +2,23 @@
 #include "splitter.h"
 #include "../crypto/crypto.h"
 #include <fstream>
+#include <filesystem>
 #include <stdexcept>
 #include <iomanip>
 #include <sstream>
-#ifdef _WIN32
-#include <windows.h>
-static std::wstring utf8_to_wide_m(const std::string& s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring w(n - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
-    return w;
-}
+
+static inline std::filesystem::path to_fspath(const std::string& utf8) {
+#if defined(_WIN32)
+    return std::filesystem::u8path(utf8);
+#else
+    return utf8;
 #endif
+}
 
 void merge_blocks(const std::vector<std::vector<uint8_t>>& blocks,
                   const std::string& output_path,
                   const std::string& expected_file_md5) {
-#ifdef _WIN32
-    std::ofstream out(utf8_to_wide_m(output_path), std::ios::binary | std::ios::trunc);
-#else
-    std::ofstream out(output_path, std::ios::binary | std::ios::trunc);
-#endif
+    std::ofstream out(to_fspath(output_path), std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("Cannot write output file: " + output_path);
 
     crypto_detail::MD5Context ctx;

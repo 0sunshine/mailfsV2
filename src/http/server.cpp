@@ -1,6 +1,8 @@
 #include "server.h"
 #include "file_list.h"
 #include "file_download.h"
+#include "file_upload.h"
+#include "config_api.h"
 #include "../store/db.h"
 #include "../store/block_store.h"
 #include "../sync/syncer.h"
@@ -138,6 +140,9 @@ void run_http_server(const HttpServerOptions& opts) {
             res.set_content(e.what(), "text/plain");
         }
     });
+
+    register_upload_route(svr, opts.db_path, opts.account, opts.retry);
+    register_config_route(svr);
 
     if (opts.on_ready) opts.on_ready(svr);
 

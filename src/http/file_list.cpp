@@ -1,8 +1,5 @@
 #include "file_list.h"
-#include <filesystem>
 #include <sstream>
-
-namespace fs = std::filesystem;
 
 static nlohmann::json& get_or_create_dir(nlohmann::json& root,
                                           const std::vector<std::string>& parts,
@@ -21,13 +18,17 @@ nlohmann::json build_file_tree(BlockStore& store, const std::string& folder) {
     nlohmann::json tree = {{"type", "root"}, {"children", nlohmann::json::object()}};
 
     for (const auto& fi : files) {
-        // Split local_path into parts using fs::path
-        fs::path p(fi.local_path);
+        // Split local_path by path separators (avoid fs::path to keep UTF-8 intact on Windows)
         std::vector<std::string> parts;
-        for (const auto& part : p) {
-            std::string s = part.string();
-            if (!s.empty() && s != "/" && s != "\\") parts.push_back(s);
+        std::string token;
+        for (char c : fi.local_path) {
+            if (c == '/' || c == '\\') {
+                if (!token.empty()) { parts.push_back(token); token.clear(); }
+            } else {
+                token += c;
+            }
         }
+        if (!token.empty()) parts.push_back(token);
         if (parts.empty()) continue;
 
         nlohmann::json& dir_node = get_or_create_dir(tree, parts, 0);

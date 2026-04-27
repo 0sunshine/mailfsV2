@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <cstdint>
 #include "../config/config.h"
 
 struct SyncResult {
